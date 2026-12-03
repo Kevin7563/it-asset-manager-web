@@ -52,6 +52,9 @@
 
     const $ = (id) => document.getElementById(id);
     const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    // 附件路徑以分號分隔；清單顯示時只取檔名
+    const splitPaths = (s) => String(s == null ? '' : s).split(';').map(x => x.trim()).filter(Boolean);
+    const fileBaseName = (p) => String(p || '').split(/[\\/]/).pop();
 
     // ── 分頁（所有看板共用；每頁 10/30/50/100）───────────
     const PAGE_SIZES = [10, 30, 50, 100];
@@ -975,17 +978,61 @@
         return '<span class="badge badge-active">✅ 合約有效</span>';
     }
 
-    // ── 多筆維護合約編輯列 ──────────────────────────────
+    // ── 多筆維護合約編輯列（每筆合約各自附加採購文件）──────
+    //   row 元素 → 尚未上傳的 File[]（新增廠商時或合約列尚未存檔時）
+    const pendingContractFiles = new WeakMap();
+
+    function contractFileChipHtml(p) {
+        return '<span class="c-file-chip" data-file-path="' + esc(p) + '" title="' + esc(fileBaseName(p)) + '">'
+            + '<a href="/api/files?path=' + encodeURIComponent(p) + '" target="_blank" rel="noopener">📄 ' + esc(fileBaseName(p)) + '</a>'
+            + '<button type="button" class="c-file-del" data-del-contract-file title="移除此附件">✕</button>'
+            + '</span>';
+    }
+
+    function pendingContractChipHtml(f, idx) {
+        const name = (f && f.name) ? f.name : ('檔案 ' + (idx + 1));
+        return '<span class="c-file-chip pending" data-pending-index="' + idx + '" title="' + esc(name) + '（儲存後上傳）">'
+            + '<span>⏳ ' + esc(name) + '</span>'
+            + '<button type="button" class="c-file-del" data-del-pending-file="' + idx + '" title="取消此檔案">✕</button>'
+            + '</span>';
+    }
+
+    function contractFileListHtml(paths, pending) {
+        const list = Array.isArray(paths) ? paths : [];
+        const wait = Array.isArray(pending) ? pending : [];
+        if (!list.length && !wait.length) return '<span class="c-file-none">尚未附加文件</span>';
+        return list.map(contractFileChipHtml).join('') + wait.map(pendingContractChipHtml).join('');
+    }
+
+    function renderContractFiles(row) {
+        if (!row) return;
+        const box = row.querySelector('.c-file-list');
+        if (!box) return;
+        box.innerHTML = contractFileListHtml(splitPaths(row.getAttribute('data-files')), pendingContractFiles.get(row) || []);
+    }
+
     function contractRowHtml(c) {
         const d = c || {};
+        const id = parseInt(d.id, 10) || 0;
         const start = String(d.maint_start || '').slice(0, 10);
         const end = String(d.maint_end || '').slice(0, 10);
-        return '<div class="contract-item" data-contract-row>'
+        const files = splitPaths(d.files);
+        return '<div class="contract-item" data-contract-row data-contract-id="' + (id || '') + '" data-files="' + esc(files.join(';')) + '">'
+            + '<div class="contract-fields">'
             + '<div class="contract-field"><label>合約名稱</label><input type="text" class="c-name" placeholder="例：伺服器年度維護合約" value="' + esc(d.name || '') + '"></div>'
             + '<div class="contract-field"><label>維護範圍</label><input type="text" class="c-scope" placeholder="例：機房伺服器與網路設備" value="' + esc(d.service_items || '') + '"></div>'
             + '<div class="contract-field"><label>開始日</label><input type="date" class="c-start" value="' + esc(start) + '"></div>'
             + '<div class="contract-field"><label>截止日</label><input type="date" class="c-end" value="' + esc(end) + '"></div>'
             + '<div class="contract-actions"><button type="button" class="btn btn-danger btn-sm" data-remove-contract title="移除此筆合約">🗑️ 移除</button></div>'
+            + '</div>'
+            + '<div class="contract-files">'
+            + '<div class="contract-files-head">'
+            + '<span class="contract-files-title">📎 合約採購文件</span>'
+            + '<button type="button" class="btn btn-ghost btn-sm" data-pick-contract-files title="選擇此筆合約的採購文件">＋ 選擇檔案</button>'
+            + '<input type="file" class="c-file-input" multiple hidden>'
+            + '</div>'
+            + '<div class="c-file-list">' + contractFileListHtml(files, []) + '</div>'
+            + '</div>'
             + '</div>';
     }
 
@@ -1017,15 +1064,149 @@
         if (last) { const input = last.querySelector('.c-name'); if (input) input.focus(); }
     }
 
-    function collectContracts(containerId) {
+    // 收集合約欄位（含合約 id）與各列尚未上傳的檔案（順序與 contracts 一致）
+    function collectContractDrafts(containerId) {
         const box = $(containerId);
-        if (!box) return [];
-        return Array.prototype.slice.call(box.querySelectorAll('[data-contract-row]')).map(row => ({
-            name: String((row.querySelector('.c-name') || {}).value || '').trim(),
-            service_items: String((row.querySelector('.c-scope') || {}).value || '').trim(),
-            maint_start: String((row.querySelector('.c-start') || {}).value || ''),
-            maint_end: String((row.querySelector('.c-end') || {}).value || '')
-        })).filter(c => c.name || c.service_items || c.maint_start || c.maint_end);
+        if (!box) return { contracts: [], pending: [] };
+        const contracts = [];
+        const pending = [];
+        Array.prototype.slice.call(box.querySelectorAll('[data-contract-row]')).forEach(row => {
+            const c = {
+                name: String((row.querySelector('.c-name') || {}).value || '').trim(),
+                service_items: String((row.querySelector('.c-scope') || {}).value || '').trim(),
+                maint_start: String((row.querySelector('.c-start') || {}).value || ''),
+                maint_end: String((row.querySelector('.c-end') || {}).value || '')
+            };
+            const id = parseInt(row.getAttribute('data-contract-id'), 10) || 0;
+            if (id) c.id = id;
+            const wait = (pendingContractFiles.get(row) || []).slice();
+            if (!c.name && !c.service_items && !c.maint_start && !c.maint_end) return;
+            contracts.push(c);
+            pending.push(wait);
+        });
+        return { contracts: contracts, pending: pending };
+    }
+
+    // 有選附件卻沒填任何合約欄位 → 擋下儲存（否則檔案會無處可放）
+    function findContractRowMissingFields(containerId) {
+        const box = $(containerId);
+        if (!box) return false;
+        const rows = Array.prototype.slice.call(box.querySelectorAll('[data-contract-row]'));
+        for (let i = 0; i < rows.length; i++) {
+            const row = rows[i];
+            if (!(pendingContractFiles.get(row) || []).length) continue;
+            const hasAny = ['c-name', 'c-scope', 'c-start', 'c-end'].some(cls => {
+                const el = row.querySelector('.' + cls);
+                return el && String(el.value || '').trim() !== '';
+            });
+            if (!hasAny) return true;
+        }
+        return false;
+    }
+
+    // 儲存後把「尚未上傳」的合約附件送到對應的合約（依回傳的 contract_ids 對應）
+    async function uploadPendingContractFiles(res, pending) {
+        const ids = (res && Array.isArray(res.contract_ids)) ? res.contract_ids : [];
+        const vendorId = (res && res.id) || 0;
+        let uploaded = 0;
+        let failed = 0;
+        const tasks = Array.isArray(pending) ? pending : [];
+        for (let i = 0; i < tasks.length; i++) {
+            const files = tasks[i] || [];
+            if (!files.length) continue;
+            const cid = parseInt(ids[i], 10) || 0;
+            if (!vendorId || !cid) { failed += files.length; continue; }
+            try {
+                const list = await readFilesAsBase64(files);
+                await post('/api/vendors/' + vendorId + '/contracts/' + cid + '/files', { files: list });
+                uploaded += list.length;
+            } catch (err) {
+                failed += files.length;
+            }
+        }
+        return { uploaded: uploaded, failed: failed };
+    }
+
+    // 合約列的事件（選擇／取消附件、刪除既有附件、移除合約）
+    function bindContractBox(containerId) {
+        const box = $(containerId);
+        if (!box) return;
+        const boxVendorId = () => (containerId === 've-contracts') ? (parseInt($('ve-id').value, 10) || 0) : 0;
+
+        box.addEventListener('click', async (e) => {
+            const t = e.target;
+            if (!t || !t.closest) return;
+            const row = t.closest('[data-contract-row]');
+            if (!row) return;
+
+            if (t.closest('[data-remove-contract]')) {
+                const pendingCount = (pendingContractFiles.get(row) || []).length;
+                const existCount = splitPaths(row.getAttribute('data-files')).length;
+                if (pendingCount + existCount > 0
+                    && !confirmBox('此筆合約已附加 ' + (pendingCount + existCount) + ' 個檔案；移除並儲存後會一併刪除該合約與附件紀錄。確定移除？')) return;
+                pendingContractFiles.delete(row);
+                row.remove();
+                updateContractEmpty(box);
+                return;
+            }
+
+            if (t.closest('[data-pick-contract-files]')) {
+                const input = row.querySelector('.c-file-input');
+                if (input) input.click();
+                return;
+            }
+
+            if (t.closest('[data-del-pending-file]')) {
+                const idx = parseInt(t.closest('[data-del-pending-file]').getAttribute('data-del-pending-file'), 10) || 0;
+                const list = (pendingContractFiles.get(row) || []).slice();
+                list.splice(idx, 1);
+                if (list.length) pendingContractFiles.set(row, list); else pendingContractFiles.delete(row);
+                renderContractFiles(row);
+                return;
+            }
+
+            const delBtn = t.closest('[data-del-contract-file]');
+            if (delBtn) {
+                const path = delBtn.getAttribute('data-file-path');
+                const vendorId = boxVendorId();
+                const contractId = parseInt(row.getAttribute('data-contract-id'), 10) || 0;
+                if (!vendorId || !contractId) { toast('⚠️ 請先儲存廠商資料，再刪除附件。', 'warn'); return; }
+                if (!confirmBox('🗑️ 確定要刪除此筆合約的附件檔案？')) return;
+                try {
+                    const res = await post('/api/vendors/' + vendorId + '/contracts/' + contractId + '/files/delete', { path: path });
+                    row.setAttribute('data-files', ((res && res.files) || []).join(';'));
+                    renderContractFiles(row);
+                    await loadVendors();
+                    toast('🗑️ 已刪除合約附件。', 'ok');
+                } catch (err) { toast('❌ ' + err.message, 'err'); }
+            }
+        });
+
+        box.addEventListener('change', async (e) => {
+            const input = e.target && e.target.closest ? e.target.closest('.c-file-input') : null;
+            if (!input || !input.files || !input.files.length) return;
+            const row = input.closest('[data-contract-row]');
+            const picked = Array.prototype.slice.call(input.files);
+            input.value = '';
+            if (!row) return;
+            const vendorId = boxVendorId();
+            const contractId = parseInt(row.getAttribute('data-contract-id'), 10) || 0;
+            if (vendorId && contractId) {
+                try {
+                    const list = await readFilesAsBase64(picked);
+                    const res = await post('/api/vendors/' + vendorId + '/contracts/' + contractId + '/files', { files: list });
+                    row.setAttribute('data-files', ((res && res.files) || []).join(';'));
+                    renderContractFiles(row);
+                    await loadVendors();
+                    toast('📎 已上傳 ' + list.length + ' 個合約附件。', 'ok');
+                } catch (err) { toast('❌ 上傳失敗：' + err.message, 'err'); }
+                return;
+            }
+            const cur = (pendingContractFiles.get(row) || []).concat(picked);
+            pendingContractFiles.set(row, cur);
+            renderContractFiles(row);
+            toast('📎 已選擇 ' + picked.length + ' 個檔案，按「儲存」後會自動上傳。', 'info');
+        });
     }
 
     function vendorContractCell(v) {
@@ -1036,10 +1217,12 @@
             const period = (c.maint_start || c.maint_end)
                 ? (esc(c.maint_start || '未設定') + ' ~ ' + esc(c.maint_end || '未設定'))
                 : '<span class="muted">未設定</span>';
+            const fileCount = splitPaths(c.files).length;
             return '<div class="vendor-contract">'
                 + '<div class="vendor-contract-head"><span>' + name + '</span>' + vendorMaintBadge(c.maint_start, c.maint_end) + '</div>'
                 + '<div class="sub">📅 ' + period + '</div>'
                 + (c.service_items ? '<div class="sub">💡 ' + esc(c.service_items) + '</div>' : '')
+                + (fileCount ? '<div class="sub">📎 採購文件 ' + fileCount + ' 份</div>' : '')
                 + '</div>';
         }).join('') + '</div>';
     }
@@ -1155,16 +1338,23 @@
         e.preventDefault();
         const id = parseInt($('ve-id').value, 10) || 0;
         if (!id) { toast('⚠️ 請先選擇廠商。', 'warn'); return; }
+        if (findContractRowMissingFields('ve-contracts')) {
+            toast('⚠️ 有合約只選了附件、尚未填寫合約名稱／維護範圍，請先補上合約資料再儲存。', 'warn');
+            return;
+        }
+        const draft = collectContractDrafts('ve-contracts');
         try {
-            await put('/api/vendors/' + id, {
+            const res = await put('/api/vendors/' + id, {
                 name: $('ve-name').value.trim(),
                 representative: $('ve-rep').value.trim(),
                 phone: $('ve-phone').value.trim(),
                 address: $('ve-address').value.trim(),
                 has_nda: $('ve-nda').value === '1',
-                contracts: collectContracts('ve-contracts')
+                contracts: draft.contracts
             });
-            toast('💾 廠商資料已更新。', 'ok');
+            const up = await uploadPendingContractFiles(res, draft.pending);
+            toast('💾 廠商資料已更新。' + (up.uploaded ? '（已上傳 ' + up.uploaded + ' 個合約附件）' : ''), 'ok');
+            if (up.failed) toast('⚠️ 有 ' + up.failed + ' 個合約附件上傳失敗，請重新選擇後再儲存。', 'warn');
             state.lockedVendor = 0;
             await loadVendors();
             clearVendorEditForm();
@@ -1667,19 +1857,26 @@
     // ── 廠商 / 維護紀錄 ────────────────────────────────
     async function submitCreateVendor(e) {
         e.preventDefault();
+        if (!String($('v-name').value || '').trim()) { toast('⚠️ 請填寫廠商公司名稱。', 'warn'); return; }
+        if (findContractRowMissingFields('v-contracts')) {
+            toast('⚠️ 有合約只選了附件、尚未填寫合約名稱／維護範圍，請先補上合約資料再新增。', 'warn');
+            return;
+        }
+        const draft = collectContractDrafts('v-contracts');
         const payload = {
             name: $('v-name').value.trim(),
             representative: $('v-rep').value.trim(),
             phone: $('v-phone').value.trim(),
             address: $('v-address').value.trim(),
             has_nda: $('v-nda').value === '1',
-            contracts: collectContracts('v-contracts')
+            contracts: draft.contracts
         };
-        if (!payload.name) { toast('⚠️ 請填寫廠商公司名稱。', 'warn'); return; }
         try {
             const res = await post('/api/vendors', payload);
+            const up = await uploadPendingContractFiles(res, draft.pending);
             toast((res.created ? '✅ 已新增廠商：' : '💾 已更新既有廠商：') + payload.name
-                + '（' + payload.contracts.length + ' 筆合約）', 'ok');
+                + '（' + draft.contracts.length + ' 筆合約' + (up.uploaded ? '、' + up.uploaded + ' 個合約附件' : '') + '）', 'ok');
+            if (up.failed) toast('⚠️ 有 ' + up.failed + ' 個合約附件上傳失敗，請到「✏️ 廠商資料維護」重新上傳。', 'warn');
             clearVendorForm();
             await loadVendors();
         } catch (err) { toast('❌ ' + err.message, 'err'); }
@@ -1810,9 +2007,7 @@
         }
     }
 
-    // ── 附件管理（廠商 NDA／合約、維護單據）────────────
-    const splitPaths = (s) => String(s || '').split(';').map(x => x.trim()).filter(Boolean);
-    const fileBaseName = (p) => String(p || '').split(/[\\/]/).pop();
+    // ── 附件管理（廠商 NDA、維護單據；採購文件在各筆合約內）──────
 
     function readFilesAsBase64(fileList) {
         const list = Array.prototype.slice.call(fileList || []);
@@ -1830,11 +2025,13 @@
     async function openVendorFiles(id) {
         const v = state.vendors.find(x => x.id === id);
         if (!v) return;
-        const groups = [
-            { kind: 'nda', title: '🔒 NDA 資安條款', files: splitPaths(v.nda_files) },
-            { kind: 'contract', title: '📄 採購合約', files: splitPaths(v.contract_files) }
-        ];
-        renderFilesModal('📎 廠商附件 ｜ ' + v.name, 'vendor', id, groups);
+        // 採購文件已改為「每筆合約各自管理」；此彈窗保留 NDA 與舊版未綁定合約的檔案
+        const contracts = vendorContractList(v);
+        const assigned = contracts.reduce((arr, c) => arr.concat(splitPaths(c.files)), []);
+        const legacy = splitPaths(v.contract_files).filter(p => assigned.indexOf(p) < 0);
+        const groups = [{ kind: 'nda', title: '🔒 NDA 資安條款文件', files: splitPaths(v.nda_files) }];
+        if (legacy.length) groups.push({ kind: 'contract', title: '📄 其他採購文件（未綁定合約）', files: legacy });
+        renderFilesModal('📎 NDA／其他附件 ｜ ' + v.name, 'vendor', id, groups);
         $('files-modal').classList.remove('hidden');
     }
 
@@ -1860,19 +2057,25 @@
         if (!v) { toast('⚠️ 找不到廠商資料（可能已被刪除）。', 'warn'); return; }
         state.vendorModalId = v.id;
         const ndaFiles = splitPaths(v.nda_files);
-        const conFiles = splitPaths(v.contract_files);
         const contracts = vendorContractList(v);
+        const assigned = contracts.reduce((arr, c) => arr.concat(splitPaths(c.files)), []);
+        const legacyFiles = splitPaths(v.contract_files).filter(p => assigned.indexOf(p) < 0);
         const contractHtml = contracts.length
             ? contracts.map((c, i) => {
                 const period = (c.maint_start || c.maint_end)
                     ? (esc(c.maint_start || '未設定') + ' ~ ' + esc(c.maint_end || '未設定'))
                     : '<span class="muted">未設定</span>';
+                const files = splitPaths(c.files);
                 return '<div class="full"><b>🗂️ 合約 ' + (i + 1) + '：</b>'
                     + (c.name ? esc(c.name) : '<span class="muted">（未命名合約）</span>') + '　' + vendorMaintBadge(c.maint_start, c.maint_end)
-                    + '<div class="sub" style="margin-top:3px;">📅 ' + period + '　｜　💡 維護範圍：' + dash(c.service_items) + '</div></div>';
+                    + '<div class="sub" style="margin-top:3px;">📅 ' + period + '　｜　💡 維護範圍：' + dash(c.service_items) + '</div>'
+                    + '<div class="contract-doc-title">📄 採購文件：' + (files.length ? '<span class="sub">（' + files.length + ' 份）</span>' : '') + '</div>'
+                    + (files.length ? vendorFileLinks(files) : '<span class="muted" style="font-size:12px;">未附加採購文件</span>')
+                    + '</div>';
             }).join('')
             : '<div class="full"><b>🗂️ 維護合約：</b><span class="muted">未設定</span></div>';
-        const archived = ndaFiles.length + conFiles.length;
+        const archived = ndaFiles.length + assigned.length + legacyFiles.length;
+        const purchaseCount = assigned.length + legacyFiles.length;
 
         const title = $('vendor-modal-title');
         if (title) title.textContent = '🏢 合作廠商詳細資訊 ｜ ' + (v.name || '');
@@ -1883,9 +2086,9 @@
             + '<div class="full"><b>📍 通訊地址：</b>' + dash(v.address) + '</div>'
             + contractHtml
             + '<div><b>🔒 資安 NDA 狀態：</b>' + (v.has_nda ? '<span class="badge badge-active">🔒 已簽署</span>' : '<span class="badge badge-scrapped">⚠️ 未簽署</span>') + '</div>'
-            + '<div><b>📁 附件歸檔：</b>' + (archived ? '<span class="badge badge-inventory">已歸檔 ' + ndaFiles.length + ' 份 NDA／' + conFiles.length + ' 份合約</span>' : '<span class="muted">無隨附文件</span>') + '</div>'
+            + '<div><b>📁 附件歸檔：</b>' + (archived ? '<span class="badge badge-inventory">已歸檔 ' + ndaFiles.length + ' 份 NDA／' + purchaseCount + ' 份採購文件</span>' : '<span class="muted">無隨附文件</span>') + '</div>'
             + '<div class="full"><b>🔒 NDA 資安條款文件：</b>' + vendorFileLinks(ndaFiles) + '</div>'
-            + '<div class="full"><b>📄 採購合約文件：</b>' + vendorFileLinks(conFiles) + '</div>';
+            + (legacyFiles.length ? '<div class="full"><b>📄 其他採購文件（未綁定合約）：</b>' + vendorFileLinks(legacyFiles) + '</div>' : '');
 
         const box = $('vendor-modal-maint');
         box.innerHTML = '<div class="mini-empty">載入維護紀錄中...</div>';
@@ -2575,17 +2778,8 @@
         $('v-cancel').addEventListener('click', clearVendorForm);
         $('v-add-contract').addEventListener('click', () => addContractRow('v-contracts'));
         $('ve-add-contract').addEventListener('click', () => addContractRow('ve-contracts'));
-        ['v-contracts', 've-contracts'].forEach(id => {
-            const box = $(id);
-            if (!box) return;
-            box.addEventListener('click', (e) => {
-                const btn = e.target && e.target.closest ? e.target.closest('[data-remove-contract]') : null;
-                if (!btn) return;
-                const row = btn.closest('[data-contract-row]');
-                if (row) row.remove();
-                updateContractEmpty(box);
-            });
-        });
+        bindContractBox('v-contracts');
+        bindContractBox('ve-contracts');
         renderContractRows('v-contracts', [{}]);
         renderContractRows('ve-contracts', []);
         $('form-vendor-edit').addEventListener('submit', submitVendorEdit);

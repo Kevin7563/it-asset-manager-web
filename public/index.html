@@ -250,7 +250,7 @@
                 <section id="page-vendors" class="page hidden">
                     <div class="card">
                         <h3 class="card-title">➕ 新增合作廠商</h3>
-                        <div class="tip-mini">💡 公司名稱為必填；同名視為更新既有廠商。建立後可到「✏️ 廠商資料維護」修改或上傳附件。</div>
+                        <div class="tip-mini">💡 公司名稱為必填；同名視為更新既有廠商。每筆維護合約都可直接選擇該合約的採購文件，也可以在建立後到「✏️ 廠商資料維護」補上。</div>
                         <form id="form-vendor" class="form-grid">
                             <div class="form-group"><label>廠商公司名稱 (必填)</label><input type="text" id="v-name" required></div>
                             <div class="form-group"><label>主要服務專員</label><input type="text" id="v-rep"></div>
@@ -259,7 +259,7 @@
                             <div class="form-group"><label>資安 NDA 狀態</label><select id="v-nda"><option value="1">🔒 已簽署完成</option><option value="0">⚠️ 尚未簽署</option></select></div>
                             <div class="form-full contract-section">
                                 <div class="contract-head">
-                                    <label>🗂️ 維護合約（可新增多筆，每筆可各自記錄名稱與維護範圍）</label>
+                                    <label>🗂️ 維護合約（可新增多筆，每筆可各自記錄名稱、維護範圍與採購文件）</label>
                                     <button type="button" class="btn btn-ghost btn-sm" id="v-add-contract">➕ 新增合約</button>
                                 </div>
                                 <div id="v-contracts" class="contract-list"></div>
@@ -297,7 +297,7 @@
                             <div class="form-group"><label>資安 NDA 狀態</label><select id="ve-nda"><option value="1">🔒 已簽署完成</option><option value="0">⚠️ 尚未簽署</option></select></div>
                             <div class="form-full contract-section">
                                 <div class="contract-head">
-                                    <label>🗂️ 維護合約（可新增多筆，每筆可各自記錄名稱與維護範圍）</label>
+                                    <label>🗂️ 維護合約（可新增多筆，每筆可各自記錄名稱、維護範圍與採購文件）</label>
                                     <button type="button" class="btn btn-ghost btn-sm" id="ve-add-contract">➕ 新增合約</button>
                                 </div>
                                 <div id="ve-contracts" class="contract-list"></div>
@@ -305,7 +305,7 @@
                             <div class="form-full" style="display:flex; gap:10px; justify-content:space-between; flex-wrap:wrap;">
                                 <button type="button" class="btn btn-danger" id="ve-delete">🗑️ 註銷此廠商</button>
                                 <div style="display:flex; gap:10px;">
-                                    <button type="button" class="btn btn-ghost" id="ve-files">📎 附件管理</button>
+                                    <button type="button" class="btn btn-ghost" id="ve-files" title="管理廠商的 NDA 資安條款文件（採購文件請在各筆合約下方上傳）">🔒 NDA 附件</button>
                                     <button type="button" class="btn btn-ghost" id="ve-cancel">取消</button>
                                     <button type="submit" class="btn btn-primary">💾 儲存修改</button>
                                 </div>

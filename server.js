@@ -301,6 +301,8 @@ async function handleImportDesktopBackup(req, res, session) {
     // 舊備份可能只有單筆合約欄位 → 匯入後升級成多筆合約
     if (result.dbImported) {
         try { await service.migrateLegacyVendorContracts(ctx); } catch (e) { console.error('[import] contract migration failed: ' + (e && e.message)); }
+        // 舊備份的廠商層級採購合約檔案 → 分配到各筆維護合約
+        try { await service.migrateVendorContractFiles(ctx); } catch (e) { console.error('[import] contract file migration failed: ' + (e && e.message)); }
     }
     console.log(`[import] desktop backup by ${session.username}: db=${result.dbImported ? result.dbName : '(none)'} tables=${JSON.stringify(result.tables)} attachments=${result.attachments} repointed=${result.repointed}`);
     auditLog(session, 'import.desktop', { target: 'system', detail: '來源:' + (result.dbName || '(僅附件)') + ' ｜ 附件:' + result.attachments + ' ｜ 路徑修正:' + result.repointed });
@@ -720,6 +722,22 @@ async function handleWriteApi(req, res, session, p) {
         const kind = (d.kind === 'contract') ? 'contract' : 'nda';
         const out = await service.removeVendorFile(ctx, dataDir, mm[1], kind, d.path);
         auditLog(session, 'vendor.file.delete', { target: 'vendor', targetId: mm[1], detail: '刪除附件:' + ((d.path || '').split(/[\\/]/).pop() || '') });
+        return ok(res, out);
+    }
+
+    // 📎 單筆維護合約的採購文件（每筆合約各自上傳／刪除）
+    if (m === 'POST' && (mm = /^\/api\/vendors\/(\d+)\/contracts\/(\d+)\/files$/.exec(p))) {
+        if (!canVendor()) return;
+        const d = await body(req, 60 * 1024 * 1024);
+        const result = await service.addContractFiles(ctx, dataDir, mm[1], mm[2], d.files || []);
+        auditLog(session, 'vendor.contract.file.upload', { target: 'vendor', targetId: mm[1], detail: '合約 #' + mm[2] + ' ｜ 檔案數:' + ((d.files || []).length) });
+        return ok(res, result);
+    }
+    if (m === 'POST' && (mm = /^\/api\/vendors\/(\d+)\/contracts\/(\d+)\/files\/delete$/.exec(p))) {
+        if (!canVendor()) return;
+        const d = await body(req);
+        const out = await service.removeContractFile(ctx, dataDir, mm[1], mm[2], d.path);
+        auditLog(session, 'vendor.contract.file.delete', { target: 'vendor', targetId: mm[1], detail: '合約 #' + mm[2] + ' ｜ 刪除附件:' + ((d.path || '').split(/[\\/]/).pop() || '') });
         return ok(res, out);
     }
 
