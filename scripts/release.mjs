@@ -33,8 +33,11 @@ if (hasGh && fs.existsSync(zip)) {
     const notes = (() => {
         try {
             const md = fs.readFileSync(path.join(root, 'CHANGELOG.md'), 'utf-8');
-            const idx = md.indexOf('## [' + version + ']');
-            return idx >= 0 ? md.slice(idx, idx + 1200) : ('Web 版 ' + tag);
+            const start = md.indexOf('## [' + version + ']');
+            if (start < 0) return 'Web 版 ' + tag;
+            const next = md.indexOf('\n## [', start + 4);          // 下一個版本段落
+            const section = md.slice(start, next >= 0 ? next : md.length);
+            return section.replace(/\s*---\s*$/, '').trim();        // 去掉尾端分隔線
         } catch (e) { return 'Web 版 ' + tag; }
     })();
     const notesFile = path.join(root, 'out', 'release-notes.md');
